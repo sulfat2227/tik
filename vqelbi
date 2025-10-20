@@ -1,0 +1,273 @@
+// =============================================
+// LASER SECURITY SYSTEM + KEYPAD + LCD I2C
+// - Laser mati 10 detik jika password benar
+// - Countdown di LCD
+// - Alarm aktif jika salah 3 kali berturut-turut
+// =============================================
+
+#include <Keypad.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+// ======== LCD SETUP ========
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// ======== KEYPAD SETUP ========
+const byte ROWS = 4;
+const byte COLS = 4;
+char keys[ROWS][COLS] = {
+  {'1', '2', '3', 'A'},
+  {'4', '5', '6', 'B'},
+  {'7', '8', '9', 'C'},
+  {'*', '0', '#', 'D'}
+};
+byte rowPins[ROWS] = {2, 3, 4, 5};
+byte colPins[COLS] = {6, 7, A1, A2};
+Keypad keypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
+
+// ======== PIN SETUP (LASER SYSTEM) ========
+const int LDR_VCC = 8;
+const int LDR_GND = 9;
+const int LDR_DO = 10;
+
+const int LASER_GND = 11;
+const int LASER_VCC = 12;
+const int LASER_SIGNAL = 13;
+
+const int BUZZER_GND = A0;
+const int BUZZER_VCC = A3;
+
+const int LED_GND = A5;
+const int LED_VCC = A4;
+
+// ======== STATE VARIABLES ========
+enum SystemState { NORMAL, ALARM_ACTIVE, ALARM_COMPLETED, LASER_OFF };
+SystemState currentState = NORMAL;
+
+unsigned long alarmStartTime = 0;
+const unsigned long ALARM_DURATION = 5000; // 5 detik alarm
+unsigned long laserOffStart = 0;
+const unsigned long LASER_OFF_DURATION = 10000; // 10 detik laser mati
+
+// ======== SIREN PATTERN ========
+unsigned long lastSirenTime = 0;
+bool sirenOn = false;
+const unsigned long SIREN_ON_TIME = 700;
+const unsigned long SIREN_OFF_TIME = 300;
+
+// ======== PASSWORD SYSTEM ========
+String password = "1234";
+String inputCode = "";
+int wrongAttempts = 0;
+
+// =====================================
+// SETUP
+// =====================================
+void setup() {
+  lcd.init();
+  lcd.backlight();
+  lcd.setCursor(0, 0);
+  lcd.print("Laser Security");
+  lcd.setCursor(0, 1);
+  lcd.print("System Starting");
+  delay(1500);
+  lcd.clear();
+  lcd.print("Enter Password:");
+
+  pinMode(LDR_VCC, OUTPUT);
+  pinMode(LDR_GND, OUTPUT);
+  pinMode(LDR_DO, INPUT);
+
+  pinMode(LASER_GND, OUTPUT);
+  pinMode(LASER_VCC, OUTPUT);
+  pinMode(LASER_SIGNAL, OUTPUT);
+
+  pinMode(BUZZER_GND, OUTPUT);
+  pinMode(BUZZER_VCC, OUTPUT);
+
+  pinMode(LED_GND, OUTPUT);
+  pinMode(LED_VCC, OUTPUT);
+
+  digitalWrite(LDR_VCC, HIGH);
+  digitalWrite(LDR_GND, LOW);
+  digitalWrite(LASER_GND, LOW);
+  digitalWrite(LASER_VCC, HIGH);
+  digitalWrite(LASER_SIGNAL, HIGH);
+  digitalWrite(BUZZER_GND, LOW);
+  digitalWrite(BUZZER_VCC, LOW);
+  digitalWrite(LED_GND, LOW);
+  digitalWrite(LED_VCC, LOW);
+
+  Serial.begin(9600);
+  Serial.println("Laser Security System ready.");
+}
+
+// =====================================
+// FUNGSI POLA SIREN
+// =====================================
+void updateSirenPattern() {
+  unsigned long currentTime = millis();
+  unsigned long timeInAlarm = currentTime - alarmStartTime;
+  unsigned long timeLeft = ALARM_DURATION - timeInAlarm;
+
+  if (timeLeft < 100) {
+    digitalWrite(LED_VCC, LOW);
+    digitalWrite(BUZZER_VCC, LOW);
+    return;
+  }
+
+  if (sirenOn) {
+    if (currentTime - lastSirenTime >= SIREN_ON_TIME) {
+      sirenOn = false;
+      lastSirenTime = currentTime;
+      digitalWrite(LED_VCC, LOW);
+      digitalWrite(BUZZER_VCC, LOW);
+    }
+  } else {
+    if (currentTime - lastSirenTime >= SIREN_OFF_TIME) {
+      if (timeLeft > SIREN_ON_TIME + 100) {
+        sirenOn = true;
+        lastSirenTime = currentTime;
+        digitalWrite(LED_VCC, HIGH);
+        digitalWrite(BUZZER_VCC, HIGH);
+      }
+    }
+  }
+}
+
+// =====================================
+// LOOP UTAMA
+// =====================================
+void loop() {
+  char key = keypad.getKey();
+
+  // === INPUT PASSWORD ===
+  if (key) {
+    if (key == '#') {
+      if (inputCode == password) {
+        lcd.clear();
+        lcd.print("Access Granted!");
+        Serial.println("Password benar. Laser off 10 detik.");
+        wrongAttempts = 0; // reset
+        currentState = LASER_OFF;
+        laserOffStart = millis();
+        digitalWrite(LASER_SIGNAL, LOW);
+        digitalWrite(LASER_VCC, LOW);
+        delay(500);
+        inputCode = "";
+      } else {
+        wrongAttempts++;
+        lcd.clear();
+        lcd.print("Wrong Password!");
+        Serial.println("Password salah!");
+        delay(1000);
+
+        if (wrongAttempts >= 3) {
+          lcd.clear();
+          lcd.print("TOO MANY TRIES!");
+          Serial.println("3 kali salah! Alarm aktif!");
+          currentState = ALARM_ACTIVE;
+          alarmStartTime = millis();
+          lastSirenTime = millis();
+          sirenOn = true;
+          wrongAttempts = 0;
+          digitalWrite(LED_VCC, HIGH);
+          digitalWrite(BUZZER_VCC, HIGH);
+        } else {
+          lcd.clear();
+          lcd.print("Enter Password:");
+        }
+        inputCode = "";
+      }
+    } else if (key == '*') {
+      inputCode = "";
+      lcd.clear();
+      lcd.print("Cleared");
+      delay(500);
+      lcd.clear();
+      lcd.print("Enter Password:");
+    } else {
+      inputCode += key;
+      lcd.clear();
+      lcd.print("Enter Password:");
+      lcd.setCursor(0, 1);
+      for (unsigned int i = 0; i < inputCode.length(); i++) lcd.print('*');
+    }
+  }
+
+  int ldrValue = digitalRead(LDR_DO);
+
+  // === STATE MACHINE ===
+  switch (currentState) {
+    case NORMAL:
+      if (ldrValue == HIGH) {
+        currentState = ALARM_ACTIVE;
+        alarmStartTime = millis();
+        lastSirenTime = millis();
+        sirenOn = true;
+        digitalWrite(LED_VCC, HIGH);
+        digitalWrite(BUZZER_VCC, HIGH);
+        lcd.clear();
+        lcd.print("ALARM TRIGGERED!");
+        Serial.println("Laser terputus!");
+      }
+      break;
+
+    case ALARM_ACTIVE:
+      updateSirenPattern();
+      if (millis() - alarmStartTime >= ALARM_DURATION) {
+        currentState = ALARM_COMPLETED;
+        digitalWrite(LED_VCC, LOW);
+        digitalWrite(BUZZER_VCC, LOW);
+        lcd.clear();
+        lcd.print("Alarm Selesai");
+        Serial.println("Alarm 5 detik selesai.");
+      }
+      break;
+
+    case ALARM_COMPLETED:
+      if (ldrValue == LOW) {
+        currentState = NORMAL;
+        lcd.clear();
+        lcd.print("System Normal");
+        Serial.println("Laser kembali normal.");
+      } else {
+        currentState = ALARM_ACTIVE;
+        alarmStartTime = millis();
+        lastSirenTime = millis();
+        sirenOn = true;
+        digitalWrite(LED_VCC, HIGH);
+        digitalWrite(BUZZER_VCC, HIGH);
+        Serial.println("Laser masih terputus!");
+      }
+      break;
+
+    case LASER_OFF:
+      {
+        unsigned long elapsed = millis() - laserOffStart;
+        unsigned long remaining = (LASER_OFF_DURATION - elapsed) / 1000;
+
+        lcd.setCursor(0, 0);
+        lcd.print("Laser OFF Mode ");
+        lcd.setCursor(0, 1);
+        lcd.print("ON ");
+        lcd.print(remaining);
+        lcd.print("s left ");
+
+        if (elapsed >= LASER_OFF_DURATION) {
+          digitalWrite(LASER_VCC, HIGH);
+          digitalWrite(LASER_SIGNAL, HIGH);
+          lcd.clear();
+          lcd.print("Laser ON Again");
+          Serial.println("Laser hidup kembali.");
+          currentState = NORMAL;
+          delay(1000);
+          lcd.clear();
+          lcd.print("Enter Password:");
+        }
+      }
+      break;
+  }
+
+  delay(10);
+}
